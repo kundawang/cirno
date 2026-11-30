@@ -147,30 +147,45 @@ func (l *Line) SquaredLength() float64 {
 }
 
 // ContainsPoint detects if the point lies on the line.
+//
+// The check is tolerant: a point whose distance to the
+// segment doesn't exceed Epsilon is considered to lie on it.
 func (l *Line) ContainsPoint(point Vector) bool {
-	lTmp := &Line{
-		p: Zero(),
-		q: l.q.Subtract(l.p),
-	}
-	pTmp := point.Subtract(l.p)
-	r := Cross(lTmp.q, pTmp)
-	min, max := l.GetBoundingBox()
+	pq := l.q.Subtract(l.p)
+	pp := point.Subtract(l.p)
 
-	return math.Abs(r) < Epsilon &&
-		point.X >= min.X &&
-		point.Y >= min.Y &&
-		point.X <= max.X &&
-		point.Y <= max.Y
+	// A zero-length segment is just a point.
+	if pq.Magnitude() < Epsilon {
+		return point.ApproximatelyEqual(l.p)
+	}
+
+	// The perpendicular distance from the point to the
+	// infinite line the segment lies on.
+	distance := math.Abs(Cross(pq, pp)) / pq.Magnitude()
+
+	if distance > Epsilon {
+		return false
+	}
+
+	// The parameter of the point's projection onto the segment.
+	// The tolerance is expressed in units of length and converted
+	// to the parameter of the segment's direction.
+	t := Dot(pp, pq) / Dot(pq, pq)
+	tTolerance := Epsilon / pq.Magnitude()
+
+	return t >= -tTolerance && t <= 1.0+tTolerance
 }
 
 // Orientation returns 0 if the point is collinear to the line,
 // 1 if orientation is clockwise,
 // -1 if orientation is counter-clockwise.
+//
+// Values within Epsilon of zero are treated as collinear.
 func (l *Line) Orientation(point Vector) int {
 	val := (l.q.Y-l.p.Y)*(point.X-l.q.X) -
 		(l.q.X-l.p.X)*(point.Y-l.q.Y)
 
-	if val == 0 {
+	if math.Abs(val) < Epsilon {
 		return 0
 	}
 
@@ -261,6 +276,287 @@ func (l *Line) isPointRightOfLine(p Vector) (bool, error) {
 	return Cross(lTmp.q, pTmp) < 0, nil
 }
 
+// segmentSide returns the signed distance from the point to the
+// supporting line of the segment directed from a to b.
+//
+// Points to the left of the direction have a positive distance.
+func segmentSide(a, b, point Vector) float64 {
+	ab := b.Subtract(a)
+	length := ab.Magnitude()
+
+	if length < Epsilon {
+		return Distance(a, point)
+	}
+
+	return Cross(ab, point.Subtract(a)) / length
+}
+
+// segmentParameter returns the parameter of the projection of the point
+// onto the segment directed from a to b: 0.0 corresponds to a and
+// 1.0 corresponds to b.
+func segmentParameter(a, b, point Vector) float64 {
+	ab := b.Subtract(a)
+	lengthSquared := Dot(ab, ab)
+
+	if lengthSquared < Epsilon*Epsilon {
+		return 0.0
+	}
+
+	return Dot(point.Subtract(a), ab) / lengthSquared
+}
+
+// sideSign reduces the signed distance to the supporting line
+// of a segment to -1, 0 or 1 according to Epsilon.
+func sideSign(side float64) int {
+	if side > Epsilon {
+		return 1
+	}
+
+	if side < -Epsilon {
+		return -1
+	}
+
+	return 0
+}
+
+// comparePoints orders two points lexicographically.
+func comparePoints(a, b Vector) int {
+	if a.X < b.X {
+		return -1
+	}
+
+	if a.X > b.X {
+		return 1
+	}
+
+	if a.Y < b.Y {
+		return -1
+	}
+
+	if a.Y > b.Y {
+		return 1
+	}
+
+	return 0
+}
+
+// pointOnSegment returns true if the point lies on the segment
+// directed from a to b within the tolerance Epsilon.
+func pointOnSegment(a, b, point Vector) bool {
+	length := Distance(a, b)
+
+	if length < Epsilon {
+		return point.ApproximatelyEqual(a)
+	}
+
+	param := segmentParameter(a, b, point)
+	paramTolerance := Epsilon / length
+
+	return math.Abs(segmentSide(a, b, point)) <= Epsilon &&
+		param >= -paramTolerance &&
+		param <= 1.0+paramTolerance
+}
+
+// segmentsIntersection describes the intersection of two line segments.
+type segmentsIntersection struct {
+	// intersects is true if the segments share at least one point.
+	intersects bool
+	// overlap is true if the segments overlap along a direction,
+	// i.e. their intersection is a segment rather than a single point.
+	overlap bool
+	// first is the only contact point if overlap is false and
+	// one of the overlap endpoints otherwise.
+	first Vector
+	// second is the other overlap endpoint. It's only meaningful
+	// if overlap is true.
+	second Vector
+}
+
+// finiteVector returns true if all the coordinates of the vector
+// are finite numbers.
+func finiteVector(v Vector) bool {
+	return !math.IsNaN(v.X) && !math.IsInf(v.X, 0) &&
+		!math.IsNaN(v.Y) && !math.IsInf(v.Y, 0)
+}
+
+// intersectSegments computes the intersection of two line segments.
+//
+// The result doesn't depend on the order of the arguments or on the
+// order of the endpoints inside each segment: the endpoints are
+// canonicalised before the computation.
+func intersectSegments(one, other *Line) segmentsIntersection {
+	if !finiteVector(one.p) || !finiteVector(one.q) ||
+		!finiteVector(other.p) || !finiteVector(other.q) {
+		return segmentsIntersection{}
+	}
+
+	a1, a2 := canonicalEndpoints(one.p, one.q)
+	b1, b2 := canonicalEndpoints(other.p, other.q)
+
+	// Order the segments themselves so swapping the arguments
+	// doesn't change the computation.
+	if comparePoints(b1, a1) < 0 ||
+		(comparePoints(b1, a1) == 0 && comparePoints(b2, a2) < 0) {
+		a1, a2, b1, b2 = b1, b2, a1, a2
+	}
+
+	aLength := Distance(a1, a2)
+	bLength := Distance(b1, b2)
+
+	// Zero-length segments are points.
+	if aLength < Epsilon && bLength < Epsilon {
+		if !a1.ApproximatelyEqual(b1) {
+			return segmentsIntersection{}
+		}
+
+		return segmentsIntersection{
+			intersects: true,
+			first:      a1.Add(b1).MultiplyByScalar(0.5),
+		}
+	}
+
+	if aLength < Epsilon {
+		if !pointOnSegment(b1, b2, a1) {
+			return segmentsIntersection{}
+		}
+
+		return segmentsIntersection{intersects: true, first: a1}
+	}
+
+	if bLength < Epsilon {
+		if !pointOnSegment(a1, a2, b1) {
+			return segmentsIntersection{}
+		}
+
+		return segmentsIntersection{intersects: true, first: b1}
+	}
+
+	aToB1Side := segmentSide(a1, a2, b1)
+	aToB2Side := segmentSide(a1, a2, b2)
+	bToA1Side := segmentSide(b1, b2, a1)
+	bToA2Side := segmentSide(b1, b2, a2)
+
+	// If both endpoints of one segment are on the same side of
+	// the other segment's supporting line, there is no intersection.
+	// Zero distances are skipped because a collinear endpoint
+	// still touches the other segment.
+	b1SideSign := sideSign(aToB1Side)
+	b2SideSign := sideSign(aToB2Side)
+
+	if b1SideSign != 0 && b1SideSign == b2SideSign {
+		return segmentsIntersection{}
+	}
+
+	a1SideSign := sideSign(bToA1Side)
+	a2SideSign := sideSign(bToA2Side)
+
+	if a1SideSign != 0 && a1SideSign == a2SideSign {
+		return segmentsIntersection{}
+	}
+
+	// The segments are collinear when all the endpoint distances to
+	// the other segment's supporting line vanish.
+	if math.Abs(aToB1Side) <= Epsilon &&
+		math.Abs(aToB2Side) <= Epsilon &&
+		math.Abs(bToA1Side) <= Epsilon &&
+		math.Abs(bToA2Side) <= Epsilon {
+		return intersectCollinearSegments(a1, a2, b1, b2, aLength)
+	}
+
+	r := a2.Subtract(a1)
+	s := b2.Subtract(b1)
+	rxs := Cross(r, s)
+
+	// Parallel but not collinear segments don't intersect.
+	if rxs == 0.0 {
+		return segmentsIntersection{}
+	}
+
+	paramTolerance := Epsilon / aLength
+	otherParamTolerance := Epsilon / bLength
+	t := Cross(b1.Subtract(a1), s) / rxs
+	u := Cross(b1.Subtract(a1), r) / rxs
+
+	if t < -paramTolerance || t > 1.0+paramTolerance ||
+		u < -otherParamTolerance || u > 1.0+otherParamTolerance {
+		return segmentsIntersection{}
+	}
+
+	// Clamp the parameters in case the intersection was found
+	// slightly outside the segments because of rounding.
+	t = math.Max(0.0, math.Min(1.0, t))
+	u = math.Max(0.0, math.Min(1.0, u))
+
+	// Snapping the points to the endpoints avoids the accumulation
+	// of rounding errors when the intersection is an endpoint.
+	pointOnA := segmentPoint(a1, a2, t, paramTolerance)
+	pointOnB := segmentPoint(b1, b2, u, otherParamTolerance)
+	contact := pointOnA.Add(pointOnB).MultiplyByScalar(0.5)
+
+	return segmentsIntersection{intersects: true, first: contact}
+}
+
+// intersectCollinearSegments computes the intersection of two collinear
+// segments. The segments must already be canonicalised.
+func intersectCollinearSegments(a1, a2, b1, b2 Vector, aLength float64) segmentsIntersection {
+	b1Param := segmentParameter(a1, a2, b1)
+	b2Param := segmentParameter(a1, a2, b2)
+	paramTolerance := Epsilon / aLength
+
+	low := math.Min(b1Param, b2Param)
+	high := math.Max(b1Param, b2Param)
+
+	// The projections of the segments onto the same line don't overlap.
+	if low > 1.0+paramTolerance || high < -paramTolerance {
+		return segmentsIntersection{}
+	}
+
+	low = math.Max(0.0, low)
+	high = math.Min(1.0, high)
+
+	// The projections touch at a single point.
+	if high-low <= paramTolerance {
+		param := (low + high) / 2.0
+
+		return segmentsIntersection{
+			intersects: true,
+			first:      segmentPoint(a1, a2, param, paramTolerance),
+		}
+	}
+
+	return segmentsIntersection{
+		intersects: true,
+		overlap:    true,
+		first:      segmentPoint(a1, a2, low, paramTolerance),
+		second:     segmentPoint(a1, a2, high, paramTolerance),
+	}
+}
+
+// segmentPoint returns the point of the segment directed from a to b
+// at the given parameter. Parameters close to the segment ends are
+// snapped to the actual endpoints.
+func segmentPoint(a, b Vector, param, paramTolerance float64) Vector {
+	if param <= paramTolerance {
+		return a
+	}
+
+	if param >= 1.0-paramTolerance {
+		return b
+	}
+
+	return a.Add(b.Subtract(a).MultiplyByScalar(param))
+}
+
+// canonicalEndpoints returns the endpoints of a segment in a
+// deterministic lexicographic order.
+func canonicalEndpoints(a, b Vector) (Vector, Vector) {
+	if comparePoints(b, a) < 0 {
+		return b, a
+	}
+
+	return a, b
+}
+
 // touchesOrCrosses returns true if the line touches
 // or crosses the otehr line, and false otherwise.
 func (l *Line) touchesOrCrosses(other *Line) (bool, error) {
@@ -268,21 +564,7 @@ func (l *Line) touchesOrCrosses(other *Line) (bool, error) {
 		return false, fmt.Errorf("the line is nil")
 	}
 
-	pRight, err := l.isPointRightOfLine(other.p)
-
-	if err != nil {
-		return false, err
-	}
-
-	qRight, err := l.isPointRightOfLine(other.q)
-
-	if err != nil {
-		return false, err
-	}
-
-	return l.ContainsPoint(other.p) ||
-		l.ContainsPoint(other.q) ||
-		(pRight != qRight), nil
+	return intersectSegments(l, other).intersects, nil
 }
 
 // LinesDistance returns the shortest distance
@@ -332,6 +614,11 @@ func LinesDistance(a, b *Line) (float64, error) {
 }
 
 // NewLine returns a new line segment with the given parameters.
+//
+// The line's endpoints must not coincide: a zero-length segment
+// cannot be constructed. Such a segment has no direction and cannot
+// be distinguished from a point, so the intersection routines only
+// encounter them when the line is built internally.
 func NewLine(p Vector, q Vector) (*Line, error) {
 	if Distance(p, q) < Epsilon {
 		return nil, fmt.Errorf(

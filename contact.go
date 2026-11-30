@@ -127,8 +127,13 @@ func ContactLineToCircle(line *Line, circle *Circle) ([]Vector, error) {
 	}
 }
 
-// ContactLineToLine returns the contact point between
-// two lines (if it exists).
+// ContactLineToLine returns the contact points between
+// two lines (if they exist).
+//
+// A single intersection (including an endpoint touch) produces one
+// contact point; collinear segments with a shared interval produce
+// the two endpoints of that interval. The same points are returned
+// regardless of the order of the lines or of their endpoints.
 func ContactLineToLine(one, other *Line) ([]Vector, error) {
 	if one == nil {
 		return nil, fmt.Errorf("the first line is nil")
@@ -138,41 +143,44 @@ func ContactLineToLine(one, other *Line) ([]Vector, error) {
 		return nil, fmt.Errorf("the second line is nil")
 	}
 
-	innerContact := func(a, b, c, d Vector) []Vector {
-		cmp := c.Subtract(a)
-		r := b.Subtract(a)
-		s := d.Subtract(c)
+	intersection := intersectSegments(one, other)
 
-		cmpxr := cmp.X*r.Y - cmp.Y*r.X
-		cmpxs := cmp.X*s.Y - cmp.Y*s.X
-		rxs := r.X*s.Y - r.Y*s.X
-
-		if cmpxr < Epsilon {
-			return []Vector{}
-		}
-
-		if rxs < Epsilon {
-			return []Vector{}
-		}
-
-		rxsr := 1.0 / rxs
-		t := cmpxs * rxsr
-		u := cmpxr * rxsr
-
-		if t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0 {
-			contact := a.Add(r.MultiplyByScalar(t))
-
-			return []Vector{contact}
-		}
-
-		return []Vector{}
+	if !intersection.intersects {
+		return []Vector{}, nil
 	}
 
-	contacts := innerContact(one.p, one.q, other.p, other.q)
-	contacts = append(contacts,
-		innerContact(one.q, one.p, other.p, other.q)...)
+	if !intersection.overlap {
+		return []Vector{intersection.first}, nil
+	}
 
-	return contacts, nil
+	// The overlap endpoints are stored in the canonical order,
+	// so the order of the lines doesn't affect the result.
+	return []Vector{intersection.first, intersection.second}, nil
+}
+
+// uniquePoints returns the points without duplicates. Two points are
+// considered equal if one of them lies within Epsilon of the other.
+// The order of the first occurrences is preserved.
+func uniquePoints(points []Vector) []Vector {
+	unique := make([]Vector, 0, len(points))
+
+	for _, point := range points {
+		isDuplicate := false
+
+		for _, other := range unique {
+			if point.ApproximatelyEqual(other) {
+				isDuplicate = true
+
+				break
+			}
+		}
+
+		if !isDuplicate {
+			unique = append(unique, point)
+		}
+	}
+
+	return unique
 }
 
 // ContactLineToRectangle returns the contacts between the line and
@@ -229,7 +237,7 @@ func ContactLineToRectangle(line *Line, rect *Rectangle) ([]Vector, error) {
 		contacts = append(contacts, sideContacts...)
 	}
 
-	return contacts, nil
+	return uniquePoints(contacts), nil
 }
 
 // ContactRectangleToCircle returns the contacts between the rectangle and
@@ -286,7 +294,7 @@ func ContactRectangleToCircle(rect *Rectangle, circle *Circle) ([]Vector, error)
 		contacts = append(contacts, sideContacts...)
 	}
 
-	return contacts, nil
+	return uniquePoints(contacts), nil
 }
 
 // ContactRectangleToRectangle returns the contacts between two rectangles
@@ -378,7 +386,7 @@ func ContactRectangleToRectangle(one, other *Rectangle) ([]Vector, error) {
 		}
 	}
 
-	return contacts, nil
+	return uniquePoints(contacts), nil
 }
 
 // ContactCircleToCircle returns the contact point between

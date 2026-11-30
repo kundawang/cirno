@@ -250,3 +250,57 @@ func TestCirclesCollision(t *testing.T) {
 	assert.False(t, res0)
 	assert.True(t, res1)
 }
+
+func TestLineToLineCollisionCases(t *testing.T) {
+	newLine := func(ax, ay, bx, by float64) *cirno.Line {
+		line, err := cirno.NewLine(cirno.NewVector(ax, ay),
+			cirno.NewVector(bx, by))
+		assert.Nil(t, err)
+
+		return line
+	}
+
+	cases := []struct {
+		name     string
+		one      *cirno.Line
+		other    *cirno.Line
+		expected bool
+	}{
+		{"plain crossing", newLine(0, 0, 4, 4), newLine(0, 4, 4, 0), true},
+		{"perpendicular crossing", newLine(0, 0, 3, 0), newLine(1, -1, 1, 1), true},
+		{"endpoint touch", newLine(0, 0, 3, 0), newLine(3, 0, 3, 3), true},
+		{
+			"collinear partial overlap",
+			newLine(0, 0, 3, 0), newLine(1, 0, 4, 0), true,
+		},
+		{"containment", newLine(0, 0, 4, 0), newLine(1, 0, 2, 0), true},
+		{"reversed endpoints", newLine(0, 0, 3, 0), newLine(3, 0, 0, 0), true},
+		{
+			"collinear endpoint touch",
+			newLine(0, 0, 2, 0), newLine(2, 0, 5, 0), true,
+		},
+		{"collinear disjoint", newLine(0, 0, 2, 0), newLine(3, 0, 5, 0), false},
+		{"parallel disjoint", newLine(0, 0, 3, 0), newLine(0, 1, 3, 1), false},
+		{"separated", newLine(0, 0, 2, 0), newLine(3, 0, 5, 0), false},
+	}
+
+	for _, c := range cases {
+		res, err := cirno.IntersectionLineToLine(c.one, c.other)
+		assert.Nil(t, err)
+		assert.Equal(t, c.expected, res, c.name)
+
+		swapped, err := cirno.IntersectionLineToLine(c.other, c.one)
+		assert.Nil(t, err)
+		assert.Equal(t, c.expected, swapped, c.name+" swapped")
+
+		reversed, err := cirno.NewLine(c.one.Q(), c.one.P())
+		assert.Nil(t, err)
+		reversedRes, err := cirno.IntersectionLineToLine(reversed, c.other)
+		assert.Nil(t, err)
+		assert.Equal(t, c.expected, reversedRes, c.name+" reversed")
+
+		resolved, err := cirno.ResolveCollision(c.one, c.other, false)
+		assert.Nil(t, err)
+		assert.Equal(t, c.expected, resolved, c.name+" ResolveCollision")
+	}
+}

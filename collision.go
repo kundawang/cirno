@@ -161,28 +161,7 @@ func IntersectionLineToLine(a, b *Line) (bool, error) {
 		return false, fmt.Errorf("the second line is nil")
 	}
 
-	aMin, aMax := a.GetBoundingBox()
-	bMin, bMax := b.GetBoundingBox()
-
-	// If one line fully contains another.
-	if a.ContainsPoint(b.p) && a.ContainsPoint(b.q) ||
-		b.ContainsPoint(a.p) && b.ContainsPoint(a.q) {
-		return true, nil
-	}
-
-	aBox := &aabb{min: aMin, max: aMax}
-	bBox := &aabb{min: bMin, max: bMax}
-	overlap, err := aBox.collidesAABB(bBox)
-
-	if err != nil {
-		return false, err
-	}
-
-	aTouchesB, err := a.touchesOrCrosses(b)
-	bTouchesA, err := b.touchesOrCrosses(a)
-
-	return overlap &&
-		aTouchesB && bTouchesA, nil
+	return intersectSegments(a, b).intersects, nil
 }
 
 // IntersectionLineToCircle detects if a line and a circle do intersect.
